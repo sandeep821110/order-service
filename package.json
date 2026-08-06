@@ -1,0 +1,28 @@
+{
+  "name": "order-services",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Order microservice for ChooseMood",
+  "main": "index.js",
+  "scripts": {
+    "dev": "node index.js",
+    "start": "node index.js",
+    "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js --forceExit --detectOpenHandles"
+  },
+  "dependencies": {
+    "amqplib": "^0.10.5",
+    "axios": "^1.7.7",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.21.0",
+    "jsonwebtoken": "^9.0.2",
+    "mongoose": "^7.8.0",
+    "morgan": "^1.10.0",
+    "nodemon": "^3.0.0",
+    "redis": "^4.7.0"
+  },
+  "devDependencies": {
+    "jest": "29.7.0"
+  }
+}
