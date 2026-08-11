@@ -6,6 +6,7 @@ import { checkDBHealth } from "./config/db.js";
 import { checkRedisHealth, isRedisAvailable, getRedisStatus } from "./config/redis.js";
 import { checkRabbitMQHealth, isRabbitMQConnected, getRabbitMQStatus } from "./config/rabbitmq.js";
 import orderRoutes from "./routes/order.routes.js";
+import adminOrderRoutes from "./routes/adminOrder.routes.js";
 
 const app = express();
 
@@ -26,6 +27,7 @@ app.use(cookieParser());
 app.use(morgan("dev"));
 
 app.use("/api/orders", orderRoutes);
+app.use("/api/admin/orders", adminOrderRoutes);
 
 app.get("/health", async (req, res, next) => {
   try {

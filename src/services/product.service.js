@@ -1,13 +1,14 @@
 import axios from "axios";
 
-const PRODUCT_URL = (process.env.PRODUCT_SERVICE_URL || "http://localhost:4001")
-  .trim()
-  .replace(/\/+$/, "");
+const getProductUrl = () =>
+  (process.env.PRODUCT_SERVICE_URL || "http://localhost:5001")
+    .trim()
+    .replace(/\/+$/, "");
 
 export const fetchProduct = async (productId) => {
   if (!productId) throw new Error("productId is required");
   try {
-    const res = await axios.get(`${PRODUCT_URL}/api/products/${productId}`, { timeout: 5000 });
+    const res = await axios.get(`${getProductUrl()}/api/products/${productId}`, { timeout: 5000 });
     const product = res.data?.data ?? res.data;
     if (product) return product;
   } catch (err) {
@@ -29,29 +30,29 @@ export const resolveItems = async (rawItems) => {
     if (isNaN(quantity) || quantity <= 0) {
       throw new Error("Quantity must be a positive number for every item");
     }
-    let name = raw.name;
-    let image = Array.isArray(raw.image) ? raw.image : raw.image ? [raw.image] : [];
-    let price = Number(raw.price);
-    let productId = raw.productId;
 
-    try {
-      const product = await fetchProduct(productId);
-      productId = product._id || productId;
-      if (product.name) name = product.name;
-      if (product.images && product.images.length > 0) {
-        image = product.images.map((img) => (typeof img === "object" ? img?.url : img));
-      }
-      if (product.discountPrice != null) price = Number(product.discountPrice);
-      if (product.stock != null && Number(product.stock) < quantity) {
-        warnings.stock.push(`${name}: only ${product.stock} left`);
-      }
-    } catch (err) {
-      if (name == null && price == null) throw err;
-      warnings.stock.push(`${name || productId}: could not verify price`);
+    const product = await fetchProduct(raw.productId);
+    const productId = product._id || raw.productId;
+
+    const price =
+      product.discountPrice != null ? Number(product.discountPrice) : Number(product.price);
+    if (isNaN(price) || !(price >= 0)) {
+      throw new Error(`Invalid price for product ${productId}`);
     }
 
-    if (isNaN(price) || !(price >= 0)) {
-      throw new Error(`Invalid price for item ${name || productId}`);
+    const name = product.name || raw.name || "Product";
+    const image =
+      product.images && product.images.length > 0
+        ? product.images.map((img) => (typeof img === "object" ? img?.url : img))
+        : Array.isArray(raw.image)
+        ? raw.image
+        : raw.image
+        ? [raw.image]
+        : [];
+
+    const stock = product.stock != null ? Number(product.stock) : product.totalStock != null ? Number(product.totalStock) : null;
+    if (stock != null && stock < quantity) {
+      warnings.stock.push(`${name}: only ${stock} left`);
     }
 
     items.push({ productId, name, image, size: raw.size || null, quantity, price });
@@ -66,4 +67,41 @@ export const computeTotals = (items, { couponDiscount = 0, shippingPrice = 0 } =
   if (safeDiscount > itemsPrice) safeDiscount = itemsPrice;
   const totalAmount = itemsPrice + safeShipping - safeDiscount;
   return { itemsPrice, shippingPrice: safeShipping, couponDiscount: safeDiscount, totalAmount };
+};
+
+const callStockEndpoint = async (path, items) => {
+  const res = await axios.post(`${getProductUrl()}/api/products/internal/${path}`, { items }, {
+    headers: {
+      "Content-Type": "application/json",
+      "x-internal-token": (process.env.INTERNAL_API_SECRET || "").trim(),
+    },
+    timeout: 10000,
+  });
+  return res.data;
+};
+
+export const deductOrderStock = async (items) => {
+  try {
+    const data = await callStockEndpoint("stock/deduct", items);
+    return { skipped: data?.skipped || [], resolved: data?.resolved || [] };
+  } catch (err) {
+    if (err.response) {
+      const message = err.response.data?.error || err.response.data?.message;
+      throw new Error(message || `Stock deduction failed (${err.response.status})`);
+    }
+    throw new Error("Stock deduction failed: product service unavailable");
+  }
+};
+
+export const restoreOrderStock = async (items) => {
+  try {
+    const data = await callStockEndpoint("stock/restore", items);
+    return { skipped: data?.skipped || [], restored: data?.restored || [] };
+  } catch (err) {
+    if (err.response) {
+      const message = err.response.data?.error || err.response.data?.message;
+      throw new Error(message || `Stock restore failed (${err.response.status})`);
+    }
+    throw new Error("Stock restore failed: product service unavailable");
+  }
 };

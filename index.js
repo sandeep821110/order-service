@@ -5,6 +5,7 @@ import { connectDB } from "./src/config/db.js";
 import { connectRabbitMQ, closeRabbitMQ } from "./src/config/rabbitmq.js";
 import "./src/config/redis.js";
 import logger from "./src/utils/logger.js";
+import { startPendingOrderCleanup } from "./src/jobs/cleanupPendingOrders.js";
 
 const PORT = process.env.PORT || 7000;
 const REQUIRED_ENV = ["MONGO_URI"];
@@ -43,6 +44,8 @@ async function start() {
     server = app.listen(PORT, () => {
       logger.info(`Order Service running on port ${PORT}`);
     });
+
+    startPendingOrderCleanup();
   } catch (error) {
     logger.error("Failed to start server:", error);
     process.exit(1);

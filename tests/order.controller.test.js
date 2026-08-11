@@ -23,6 +23,16 @@ jest.unstable_mockModule("../src/utils/logger.js", () => ({
 jest.unstable_mockModule("../src/services/product.service.js", () => ({
   resolveItems: jest.fn(),
   computeTotals: jest.fn(),
+  deductOrderStock: jest.fn(),
+  restoreOrderStock: jest.fn(),
+}));
+
+jest.unstable_mockModule("../src/services/integrations.service.js", () => ({
+  fetchWalletBalance: jest.fn(),
+  validateCouponCode: jest.fn(),
+  markCouponUsed: jest.fn(),
+  creditOrderCashback: jest.fn(),
+  consumeFreeDeliveryCoupon: jest.fn(),
 }));
 
 const {
@@ -32,7 +42,8 @@ const {
   cancelOrder,
   updateOrderPayment,
 } = await import("../src/controllers/order.controller.js");
-const { resolveItems, computeTotals } = await import("../src/services/product.service.js");
+const { resolveItems, computeTotals, deductOrderStock, restoreOrderStock } = await import("../src/services/product.service.js");
+const { fetchWalletBalance, validateCouponCode, consumeFreeDeliveryCoupon } = await import("../src/services/integrations.service.js");
 
 describe("order controller", () => {
   let req, res;
@@ -86,6 +97,7 @@ describe("order controller", () => {
     it("creates an order with server-computed totals", async () => {
       const items = [{ productId: "p1", name: "Tee", quantity: 2, price: 500 }];
       resolveItems.mockResolvedValue({ items, warnings: { stock: [] } });
+      deductOrderStock.mockResolvedValue({ skipped: [], resolved: items });
       computeTotals.mockReturnValue({ itemsPrice: 1000, shippingPrice: 0, couponDiscount: 0, totalAmount: 1000 });
       mockOrder.create.mockResolvedValue(orderDoc());
       req.body = { items, paymentMethod: "COD" };
@@ -102,8 +114,75 @@ describe("order controller", () => {
       expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, warnings: { stock: [] } }));
     });
 
+    it("verifies and consumes a free delivery coupon, zeroing shipping", async () => {
+      const items = [{ productId: "p1", name: "Tee", quantity: 2, price: 500 }];
+      resolveItems.mockResolvedValue({ items, warnings: { stock: [] } });
+      deductOrderStock.mockResolvedValue({ skipped: [], resolved: items });
+      consumeFreeDeliveryCoupon.mockResolvedValue({ consumed: true });
+      mockOrder.create.mockResolvedValue(orderDoc());
+      req.body = { items, paymentMethod: "COD", shippingPrice: 50, freeDelivery: true };
+
+      await createOrder(req, res);
+
+      expect(consumeFreeDeliveryCoupon).toHaveBeenCalledWith("user123");
+      expect(mockOrder.create).toHaveBeenCalledWith(expect.objectContaining({
+        shippingPrice: 0,
+        freeDeliveryUsed: true,
+      }));
+      expect(res.status).toHaveBeenCalledWith(201);
+    });
+
+    it("rejects the order when no active free delivery coupon exists", async () => {
+      const items = [{ productId: "p1", name: "Tee", quantity: 2, price: 500 }];
+      resolveItems.mockResolvedValue({ items, warnings: { stock: [] } });
+      consumeFreeDeliveryCoupon.mockResolvedValue({ consumed: false });
+      req.body = { items, paymentMethod: "COD", freeDelivery: true };
+
+      await createOrder(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+        error: "Free delivery coupon not available.",
+      }));
+      expect(mockOrder.create).not.toHaveBeenCalled();
+    });
+
+    it("rejects the order when free delivery verification fails", async () => {
+      const items = [{ productId: "p1", name: "Tee", quantity: 2, price: 500 }];
+      resolveItems.mockResolvedValue({ items, warnings: { stock: [] } });
+      consumeFreeDeliveryCoupon.mockRejectedValue(new Error("wallet down"));
+      req.body = { items, paymentMethod: "COD", freeDelivery: true };
+
+      await createOrder(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+        error: "Free delivery coupon not available.",
+      }));
+    });
+
+    it("caps wallet discount to verified wallet balance", async () => {
+      const items = [{ productId: "p1", name: "Tee", quantity: 2, price: 500 }];
+      resolveItems.mockResolvedValue({ items, warnings: { stock: [] } });
+      deductOrderStock.mockResolvedValue({ skipped: [], resolved: items });
+      fetchWalletBalance.mockResolvedValue(200);
+      mockOrder.create.mockResolvedValue(orderDoc());
+      req.body = { items, paymentMethod: "COD", walletDiscount: 9999 };
+
+      await createOrder(req, res);
+
+      expect(mockOrder.create).toHaveBeenCalledWith(expect.objectContaining({
+        walletDiscount: 200,
+        totalAmount: 800,
+        amount: 800,
+      }));
+      expect(res.status).toHaveBeenCalledWith(201);
+    });
+
     it("returns 500 and error message on failure", async () => {
       resolveItems.mockResolvedValue({ items: [], warnings: { stock: [] } });
+      deductOrderStock.mockResolvedValue({ skipped: [], resolved: [] });
+      restoreOrderStock.mockResolvedValue({ skipped: [], restored: [] });
       computeTotals.mockReturnValue({ itemsPrice: 0, shippingPrice: 0, couponDiscount: 0, totalAmount: 0 });
       mockOrder.create.mockRejectedValue(new Error("DB error"));
       req.body = { items: [{ productId: "p1", quantity: 1 }] };
@@ -201,15 +280,39 @@ describe("order controller", () => {
 
   describe("updateOrderPayment", () => {
     it("returns 404 when order is not found", async () => {
-      mockOrder.findById.mockResolvedValue(null);
+      mockOrder.findOne.mockResolvedValue(null);
       req.params = { id: "ord1" };
       await updateOrderPayment(req, res);
       expect(res.status).toHaveBeenCalledWith(404);
     });
 
-    it("updates razorpay fields and marks order paid", async () => {
+    it("rejects a non-internal user marking an order paid", async () => {
       const doc = orderDoc();
-      mockOrder.findById.mockResolvedValue(doc);
+      mockOrder.findOne.mockResolvedValue(doc);
+      req.params = { id: "ord1" };
+      req.body = {
+        paymentStatus: "PAID",
+        paymentMethod: "razorpay",
+        razorpayOrderId: "rp_order_123",
+        razorpaySignature: "sig_123",
+      };
+      await updateOrderPayment(req, res);
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(doc.paymentStatus).toBe("PENDING");
+    });
+
+    it("filters by userId for non-internal requests", async () => {
+      mockOrder.findOne.mockResolvedValue(null);
+      req.params = { id: "ord1" };
+      req.body = { paymentStatus: "FAILED" };
+      await updateOrderPayment(req, res);
+      expect(mockOrder.findOne).toHaveBeenCalledWith({ _id: "ord1", userId: "user123" });
+    });
+
+    it("allows the payment service (internal) to mark order paid", async () => {
+      const doc = orderDoc();
+      mockOrder.findOne.mockResolvedValue(doc);
+      req.isInternal = true;
       req.params = { id: "ord1" };
       req.body = {
         paymentStatus: "PAID",
@@ -229,7 +332,7 @@ describe("order controller", () => {
     });
 
     it("rejects invalid paymentStatus", async () => {
-      mockOrder.findById.mockResolvedValue(orderDoc());
+      mockOrder.findOne.mockResolvedValue(orderDoc());
       req.params = { id: "ord1" };
       req.body = { paymentStatus: "NOPE" };
       await updateOrderPayment(req, res);

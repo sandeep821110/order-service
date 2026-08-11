@@ -31,3 +31,13 @@ export const authenticateUser = (req, res, next) => {
     return res.status(401).json({ success: false, error: "Invalid token", code: "INVALID_TOKEN" });
   }
 };
+
+export const authorizeAdmin = (req, res, next) => {
+  if (!req.user) {
+    return res.status(401).json({ success: false, error: "Authentication required", code: "NO_TOKEN" });
+  }
+  if (req.user.role !== "admin") {
+    return res.status(403).json({ success: false, error: "Admin access required", code: "ADMIN_REQUIRED" });
+  }
+  next();
+};

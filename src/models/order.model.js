@@ -47,10 +47,15 @@ const orderSchema = new mongoose.Schema(
       default: "PLACED",
     },
     status: { type: String, default: "PLACED" },
+    deliveredAt: { type: Date, default: null },
     itemsPrice: { type: Number, default: 0 },
     shippingPrice: { type: Number, default: 0 },
+    platformFee: { type: Number, default: 0 },
     couponCode: { type: String, default: null },
     couponDiscount: { type: Number, default: 0 },
+    walletDiscount: { type: Number, default: 0 },
+    freeDeliveryUsed: { type: Boolean, default: false },
+    walletCashbackCredited: { type: Boolean, default: false },
     totalAmount: { type: Number, default: 0 },
     amount: { type: Number, default: 0 },
     razorpayOrderId: { type: String, default: null },
@@ -59,13 +64,26 @@ const orderSchema = new mongoose.Schema(
     payuTxnid: { type: String, default: null },
     payuHash: { type: String, default: null },
     payuMihpayid: { type: String, default: null },
+    cancellation: {
+      reason: { type: String, default: null },
+      reasonText: { type: String, default: null },
+      cancelledBy: {
+        type: String,
+        default: null,
+        validate: {
+          validator: (v) => v == null || ["user", "admin", "system"].includes(v),
+          message: (props) => `${props.value} is not a valid cancelledBy value`,
+        },
+      },
+      at: { type: Date, default: null },
+    },
   },
   { timestamps: true }
 );
 
 orderSchema.pre("validate", function (next) {
   if (!this.orderNumber) {
-    this.orderNumber = `OM${Date.now()}${Math.floor(100 + Math.random() * 900)}`;
+    this.orderNumber = `CM${Date.now()}${Math.floor(100 + Math.random() * 900)}`;
   }
   if (!this.orderId) {
     this.orderId = this.orderNumber;
