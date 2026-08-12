@@ -42,6 +42,10 @@ export const connectRabbitMQ = async () => {
       maxLength: 10000,
     });
 
+    await channel.assertQueue("email_queue", {
+      durable: true,
+    });
+
     isConnected = true;
     logger.info("RabbitMQ connected and orderQueue asserted");
 
@@ -88,6 +92,37 @@ export const publishEvent = async (data) => {
     return true;
   } catch (err) {
     logger.error("Error publishing event to RabbitMQ:", err.message);
+    return false;
+  }
+};
+
+export const publishEmail = async (data) => {
+  if (!channel) {
+    logger.error("RabbitMQ channel not available - cannot publish email");
+    return false;
+  }
+
+  if (!data || !data.email) {
+    logger.error("Email publish skipped - missing email");
+    return false;
+  }
+
+  try {
+    const published = channel.sendToQueue(
+      "email_queue",
+      Buffer.from(JSON.stringify(data)),
+      { persistent: true }
+    );
+
+    if (!published) {
+      logger.warn("Email message not published - queue full or closed");
+      return false;
+    }
+
+    logger.debug("Email event published to RabbitMQ", { type: data.type, email: data.email });
+    return true;
+  } catch (err) {
+    logger.error("Error publishing email event to RabbitMQ:", err.message);
     return false;
   }
 };

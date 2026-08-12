@@ -3,6 +3,7 @@ import logger from "../utils/logger.js";
 import { resolveItems, deductOrderStock, restoreOrderStock } from "../services/product.service.js";
 import { createTrackingForOrder } from "../services/tracking.service.js";
 import { fetchWalletBalance, validateCouponCode, markCouponUsed, creditOrderCashback, consumeFreeDeliveryCoupon } from "../services/integrations.service.js";
+import { publishEmail } from "../config/rabbitmq.js";
 
 const PAYMENT_METHODS = ["cod", "razorpay", "payu"];
 const ORDER_STATUS = [
@@ -163,6 +164,26 @@ export const createOrder = async (req, res) => {
     createTrackingForOrder(order).catch((err) =>
       logger.error("Failed to create tracking for order:", err.message)
     );
+
+    const customerEmail = req.user?.email || order.shippingAddress?.email;
+    if (customerEmail) {
+      publishEmail({
+        type: "order-confirmation",
+        email: customerEmail,
+        name: order.shippingAddress?.fullName || "",
+        order: {
+          orderNumber: order.orderNumber,
+          createdAt: order.createdAt,
+          paymentMethod: order.paymentMethod,
+          paymentStatus: order.paymentStatus,
+          items: order.items,
+          totalAmount: order.totalAmount,
+          shippingAddress: order.shippingAddress,
+        },
+      }).catch((err) =>
+        logger.error("Failed to queue order confirmation email:", err.message)
+      );
+    }
 
     if (paymentMethod === "cod") {
       creditCashbackForOrder(order, userId);

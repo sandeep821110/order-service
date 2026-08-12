@@ -35,6 +35,11 @@ jest.unstable_mockModule("../src/services/integrations.service.js", () => ({
   consumeFreeDeliveryCoupon: jest.fn(),
 }));
 
+jest.unstable_mockModule("../src/config/rabbitmq.js", () => ({
+  publishEvent: jest.fn(),
+  publishEmail: jest.fn(),
+}));
+
 const {
   createOrder,
   getMyOrders,
@@ -44,6 +49,7 @@ const {
 } = await import("../src/controllers/order.controller.js");
 const { resolveItems, computeTotals, deductOrderStock, restoreOrderStock } = await import("../src/services/product.service.js");
 const { fetchWalletBalance, validateCouponCode, consumeFreeDeliveryCoupon } = await import("../src/services/integrations.service.js");
+const { publishEmail } = await import("../src/config/rabbitmq.js");
 
 describe("order controller", () => {
   let req, res;
@@ -112,6 +118,48 @@ describe("order controller", () => {
       }));
       expect(res.status).toHaveBeenCalledWith(201);
       expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, warnings: { stock: [] } }));
+    });
+
+    it("queues an order-confirmation email for the user on success", async () => {
+      const items = [{ productId: "p1", name: "Tee", quantity: 2, price: 500 }];
+      resolveItems.mockResolvedValue({ items, warnings: { stock: [] } });
+      deductOrderStock.mockResolvedValue({ skipped: [], resolved: items });
+      mockOrder.create.mockResolvedValue(orderDoc({
+        shippingAddress: { email: "user@example.com", fullName: "Jane Doe" },
+        createdAt: new Date("2026-01-01T00:00:00Z"),
+      }));
+      req.user = { id: "user123", _id: "user123", email: "user@example.com" };
+      req.body = { items, paymentMethod: "COD" };
+
+      await createOrder(req, res);
+
+      expect(publishEmail).toHaveBeenCalledWith(expect.objectContaining({
+        type: "order-confirmation",
+        email: "user@example.com",
+        name: "Jane Doe",
+        order: expect.objectContaining({
+          orderNumber: "OM123",
+          paymentMethod: "cod",
+          paymentStatus: "PENDING",
+          items: expect.arrayContaining([
+            expect.objectContaining({ productId: "p1", name: "Tee", quantity: 2, price: 500 }),
+          ]),
+        }),
+      }));
+    });
+
+    it("skips email when no user email is available", async () => {
+      const items = [{ productId: "p1", name: "Tee", quantity: 2, price: 500 }];
+      resolveItems.mockResolvedValue({ items, warnings: { stock: [] } });
+      deductOrderStock.mockResolvedValue({ skipped: [], resolved: items });
+      mockOrder.create.mockResolvedValue(orderDoc());
+      req.user = { id: "user123", _id: "user123" };
+      req.body = { items, paymentMethod: "COD" };
+
+      await createOrder(req, res);
+
+      expect(publishEmail).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(201);
     });
 
     it("verifies and consumes a free delivery coupon, zeroing shipping", async () => {
